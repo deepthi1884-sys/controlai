@@ -15,6 +15,7 @@ properly rather than all of it sketched badly:
 
 | Built | Not built |
 |---|---|
+| Control cockpit — queue, drill-down, evidence | dashboards beyond one page |
 | Canonical event model, 20 event types | ERP / bank / procurement connectors |
 | Append-only log — idempotent, replayable, dead-lettered | Kafka, multi-tenancy, RBAC |
 | Financial digital twin, rebuildable to any past moment | ML risk models, graph analytics |
@@ -61,6 +62,15 @@ platform is unsure of just trades one failure for another.
 Standard library only. No installs, no broker, no credentials.
 
 ```bash
+python -m controlai.cli serve
+```
+
+Opens the control cockpit: the exception queue first, every row drilling into
+the controls that ran, what each found, and the evidence it rested on. Bound to
+`127.0.0.1` — this reads an organisation's entire financial history and has no
+authentication.
+
+```bash
 python -m controlai.cli demo
 ```
 
@@ -69,7 +79,7 @@ python -m controlai.cli explain <event_id>
 ```
 
 ```bash
-python tests/test_core.py
+python tests/test_core.py && python tests/test_web.py
 ```
 
 ---
@@ -130,6 +140,13 @@ value reads as wildly anomalous. Small samples do not get to make confident
 claims: four settled payments minimum, and a proportional floor under the
 spread.
 
+**SQLite connections cannot cross threads.** The store opened its connection on
+one thread and the web handler answered on another. The single-threaded
+`HTTPServer` hid it — that was luck, not design, and any real server would have
+broken immediately. The connection is now shared explicitly and every statement
+runs under a lock, with reading the chain tip and appending to it held atomic so
+two concurrent decisions cannot fork the log.
+
 **`CRITICAL` could not block on its own.** Weighted 60 against a block threshold
 of 75, so "bank account changed two days before a ₹27L payout" needed a second
 finding to keep it company. A test caught it. If a control's failure is not
@@ -173,7 +190,8 @@ a reviewer can go and look at: a PO number, a prior invoice, a policy version.
 - [x] Policy-as-code, versioned per decision
 - [x] Decision engine with risk and confidence separated
 - [x] Hash-chained decision log, tamper detection tested
-- [x] Adversarial scenarios and measured effectiveness — 17 tests
+- [x] Adversarial scenarios and measured effectiveness
+- [x] Control cockpit — 27 tests across two suites
 - [ ] Connectors to real financial systems
 - [ ] ML risk models and behavioural graph
 - [ ] AI investigation agents

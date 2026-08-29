@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
@@ -105,7 +106,14 @@ class Appended:
 class EventStore:
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
-        self._db = sqlite3.connect(self.path)
+        # A server answers requests on threads that did not open this store, and
+        # SQLite refuses to cross threads unless told otherwise. The
+        # single-threaded HTTPServer used here happened to work, which was luck
+        # rather than design. The connection is now shared explicitly and every
+        # statement runs under the lock, so the store is safe to hand to a
+        # threaded server without changing anything above it.
+        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._lock = threading.RLock()
         self._db.row_factory = sqlite3.Row
         # A financial log that loses its last write to a crash is not a log.
         self._db.execute("PRAGMA journal_mode=WAL")
@@ -114,41 +122,52 @@ class EventStore:
             cur.executescript(SCHEMA)
         self._db.commit()
 
+    # -- locked access ----------------------------------------------------
+    def _query(self, sql: str, args: tuple | list = ()) -> list:
+        """Read rows, fully materialised inside the lock.
+
+        Returning a live cursor would let the caller iterate it after releasing
+        the lock, which is exactly the race this exists to prevent.
+        """
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    def _write(self, sql: str, args: tuple | list = ()) -> int:
+        with self._lock:
+            cur = self._db.execute(sql, args)
+            self._db.commit()
+            return int(cur.lastrowid or 0)
+
     # -- writing ----------------------------------------------------------
     def append(self, event: FinancialEvent) -> Appended:
         """Add one event. Returns what the log did with it, never raising on
         a duplicate -- a retry is normal operation, not an error."""
-        row = self._db.execute(
-            "SELECT seq FROM events WHERE event_id = ?", (event.event_id,)
-        ).fetchone()
-        if row is not None:
-            return Appended(event, row["seq"], accepted=False)
+        with self._lock:
+            found = self._query(
+                "SELECT seq FROM events WHERE event_id = ?", (event.event_id,))
+            if found:
+                return Appended(event, found[0]["seq"], accepted=False)
 
-        cur = self._db.execute(
-            "INSERT INTO events (event_id, organization_id, event_type, "
-            "entity_type, entity_id, occurred_at, amount_minor, currency, "
-            "actor_id, correlation_id, source_system, payload) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (event.event_id, event.organization_id, event.event_type.value,
-             event.entity_type.value, event.entity_id, event.occurred_at,
-             event.amount_minor, event.currency, event.actor_id,
-             event.correlation_id, event.source_system,
-             json.dumps(event.payload, sort_keys=True, ensure_ascii=False)),
-        )
-        self._db.commit()
-        return Appended(event, int(cur.lastrowid or 0), accepted=True)
+            seq = self._write(
+                "INSERT INTO events (event_id, organization_id, event_type, "
+                "entity_type, entity_id, occurred_at, amount_minor, currency, "
+                "actor_id, correlation_id, source_system, payload) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (event.event_id, event.organization_id, event.event_type.value,
+                 event.entity_type.value, event.entity_id, event.occurred_at,
+                 event.amount_minor, event.currency, event.actor_id,
+                 event.correlation_id, event.source_system,
+                 json.dumps(event.payload, sort_keys=True, ensure_ascii=False)))
+        return Appended(event, seq, accepted=True)
 
     def append_many(self, events: list[FinancialEvent]) -> list[Appended]:
         return [self.append(e) for e in events]
 
     def dead_letter(self, reason: str, raw: Any, event_id: str = "") -> None:
         """Park what could not be understood. Never drop it."""
-        self._db.execute(
+        self._write(
             "INSERT INTO dead_letter (event_id, reason, raw) VALUES (?,?,?)",
-            (event_id, reason,
-             json.dumps(raw, default=str, ensure_ascii=False)),
-        )
-        self._db.commit()
+            (event_id, reason, json.dumps(raw, default=str, ensure_ascii=False)))
 
     def ingest(self, raw: dict[str, Any]) -> Appended | None:
         """Accept an untrusted dict from a connector.
@@ -181,12 +200,12 @@ class EventStore:
             sql += " AND seq <= ?"
             args.append(until_seq)
         sql += " ORDER BY seq"
-        for row in self._db.execute(sql, args):
+        for row in self._query(sql, args):
             yield self._hydrate(row)
 
     def for_entity(self, organization_id: str, entity_type: str,
                    entity_id: str) -> list[FinancialEvent]:
-        rows = self._db.execute(
+        rows = self._query(
             "SELECT * FROM events WHERE organization_id = ? AND entity_type = ? "
             "AND entity_id = ? ORDER BY seq",
             (organization_id, entity_type, entity_id))
@@ -198,7 +217,7 @@ class EventStore:
         if organization_id:
             sql += " WHERE organization_id = ?"
             args = (organization_id,)
-        return int(self._db.execute(sql, args).fetchone()["s"])
+        return int(self._query(sql, args)[0]["s"])
 
     def count(self, organization_id: str = "") -> int:
         sql = "SELECT COUNT(*) AS n FROM events"
@@ -206,7 +225,7 @@ class EventStore:
         if organization_id:
             sql += " WHERE organization_id = ?"
             args = (organization_id,)
-        return int(self._db.execute(sql, args).fetchone()["n"])
+        return int(self._query(sql, args)[0]["n"])
 
     # -- decisions --------------------------------------------------------
     def record_decision(self, event: FinancialEvent, decided_at_seq: int,
@@ -214,22 +233,27 @@ class EventStore:
         """Append one verdict to the chain and return its hash."""
         import hashlib
 
-        row = self._db.execute(
-            "SELECT hash FROM decisions ORDER BY seq DESC LIMIT 1").fetchone()
-        prev = row["hash"] if row else ""
-        material = json.dumps(body, sort_keys=True, separators=(",", ":"),
-                              ensure_ascii=False)
-        digest = hashlib.sha256((prev + material).encode("utf-8")).hexdigest()
+        # Reading the tip and appending to it must be one atomic step. Two
+        # threads deciding at once would otherwise chain onto the same
+        # predecessor and fork the log, which is the one thing a tamper-evident
+        # chain cannot survive.
+        with self._lock:
+            latest = self._query(
+                "SELECT hash FROM decisions ORDER BY seq DESC LIMIT 1")
+            prev = latest[0]["hash"] if latest else ""
+            material = json.dumps(body, sort_keys=True, separators=(",", ":"),
+                                  ensure_ascii=False)
+            digest = hashlib.sha256(
+                (prev + material).encode("utf-8")).hexdigest()
 
-        self._db.execute(
-            "INSERT INTO decisions (event_id, organization_id, decided_at_seq, "
-            "verdict, risk, confidence, reason, policy_version, body, "
-            "prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (event.event_id, event.organization_id, decided_at_seq,
-             body["verdict"], body["risk"], body["confidence"], body["reason"],
-             body["policy_version"], material, prev, digest))
-        self._db.commit()
-        return digest
+            self._write(
+                "INSERT INTO decisions (event_id, organization_id, decided_at_seq, "
+                "verdict, risk, confidence, reason, policy_version, body, "
+                "prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (event.event_id, event.organization_id, decided_at_seq,
+                 body["verdict"], body["risk"], body["confidence"],
+                 body["reason"], body["policy_version"], material, prev, digest))
+            return digest
 
     def decisions(self, organization_id: str = "",
                   verdict: str = "") -> list[dict[str, Any]]:
@@ -243,7 +267,7 @@ class EventStore:
             args.append(verdict)
         sql += " ORDER BY seq"
         out = []
-        for row in self._db.execute(sql, args):
+        for row in self._query(sql, args):
             d = dict(row)
             d["body"] = json.loads(d["body"])
             out.append(d)
@@ -255,7 +279,7 @@ class EventStore:
 
         prev = ""
         n = 0
-        for row in self._db.execute("SELECT * FROM decisions ORDER BY seq"):
+        for row in self._query("SELECT * FROM decisions ORDER BY seq"):
             want = hashlib.sha256(
                 (prev + row["body"]).encode("utf-8")).hexdigest()
             if row["prev_hash"] != prev:
@@ -268,7 +292,7 @@ class EventStore:
 
     def dead_letters(self) -> list[dict[str, Any]]:
         return [dict(r) for r in
-                self._db.execute("SELECT * FROM dead_letter ORDER BY seq")]
+                self._query("SELECT * FROM dead_letter ORDER BY seq")]
 
     def close(self) -> None:
         self._db.close()

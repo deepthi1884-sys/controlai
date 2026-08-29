@@ -134,6 +134,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .web import serve
+    policy = Policy.load(args.policy) if args.policy else DEFAULT
+    serve(port=args.port, seed=args.seed, policy=policy,
+          open_browser=not args.no_open)
+    return 0
+
+
 def cmd_policy(args: argparse.Namespace) -> int:
     policy = Policy.load(args.policy) if args.policy else DEFAULT
     if args.write:
@@ -164,6 +172,11 @@ def main(argv: list[str] | None = None) -> int:
     x = sub.add_parser("explain", help="one decision, with its evidence")
     x.add_argument("event_id")
     x.set_defaults(func=cmd_explain)
+
+    sv = sub.add_parser("serve", help="open the control cockpit in a browser")
+    sv.add_argument("--port", type=int, default=8770)
+    sv.add_argument("--no-open", action="store_true")
+    sv.set_defaults(func=cmd_serve)
 
     pol = sub.add_parser("policy", help="show or write the thresholds")
     pol.add_argument("--write", default="", help="save the defaults to a file")
