@@ -16,6 +16,7 @@ properly rather than all of it sketched badly:
 | Built | Not built |
 |---|---|
 | Control cockpit — queue, drill-down, evidence | dashboards beyond one page |
+| Submit · break · challenge · override | hooks into a real approval workflow |
 | Canonical event model, 20 event types | ERP / bank / procurement connectors |
 | Append-only log — idempotent, replayable, dead-lettered | Kafka, multi-tenancy, RBAC |
 | Financial digital twin, rebuildable to any past moment | ML risk models, graph analytics |
@@ -75,11 +76,19 @@ python -m controlai.cli demo
 ```
 
 ```bash
+python -m controlai.cli attack list && python -m controlai.cli attack bank
+```
+
+```bash
+python -m controlai.cli bench
+```
+
+```bash
 python -m controlai.cli explain <event_id>
 ```
 
 ```bash
-python tests/test_core.py && python tests/test_web.py
+for t in core web interactive; do python tests/test_$t.py; done
 ```
 
 ---
@@ -120,6 +129,74 @@ users to ignore it, at which point catching every attack is worth nothing.
 
 ---
 
+## What a reviewer can actually do
+
+Four things, all on the real engine. Nothing is staged, and a test pins each.
+
+**Submit a payment.** Choose a vendor, enter an amount, watch it appended to the
+log, folded into the twin, run through every applicable control, decided and
+chained.
+
+**Break the controller.** Eight fraud patterns, each built against *this*
+organisation's real vendors and their real history. The verdict is whatever the
+engine returns.
+
+```
+  duplicate   Duplicate invoice          review    risk 35   INV-002 fired
+  inflate     Inflated invoice           review    risk 35   INV-001 fired
+  bank        Bank account redirected    escalate  risk 98   PAY-001 fired
+  split       Split payment              block     risk 100  PAY-003 fired
+  ghost       Fake vendor                review    risk 35   VEN-002 fired
+  shared      Shared bank account        review    risk 80   VEN-001 fired
+  noreceipt   Missing goods receipt      escalate  risk 100  PAY-005 fired
+  unusual     Unusual amount             escalate  risk 100  PAY-002 fired
+```
+
+A test asserts each attack is caught **by the control meant to see it**.
+Catching one for the wrong reason is luck, and a control that never fires is
+dead code nobody notices until the day it matters.
+
+**Challenge the decision.** *What would make you approve this?* Each answer is
+the verdict the engine **actually returns** when that finding is treated as
+resolved and the decision recomputed — not a guess about what might help. Ask a
+language model and you get a fluent sentence nobody can check. Here a reviewer
+can act on it: resolve exactly these findings, and the verdict becomes exactly
+this. What survives even after every fix is named separately.
+
+**Override it.** A human accepts or rejects, with their name and their grounds.
+The original decision is never edited — both stand, in order, in their own
+chain. The pair is what an auditor needs.
+
+Live activity is deliberately kept **out of the scored baseline**. An attack
+fired from the lab carries no label, so folding it into the published precision
+would let the demo improve its own numbers with every click. A test fails if
+that ever changes.
+
+---
+
+## At volume
+
+```
+  events processed       6434
+  control points         2572
+  throughput             11343 events/sec
+
+  latency per event, end to end (append, fold, control, decide, record)
+    median               0.05 ms
+    p95                  0.28 ms
+    p99                  0.46 ms
+
+  decision chain         intact
+  precision / recall     100.0% / 100.0%
+  false positives        0  (0.00% of ordinary traffic)
+```
+
+Latency covers the whole path including the chained write, because that is what
+a payment workflow would wait on. Percentiles rather than an average: a mean
+hides the slow tail, and the slow tail is what times out.
+
+---
+
 ## What broke while building it
 
 **Every invoice failed the three-way match.** 49 of them, for "no goods
@@ -146,6 +223,24 @@ one thread and the web handler answered on another. The single-threaded
 broken immediately. The connection is now shared explicitly and every statement
 runs under a lock, with reading the chain tip and appending to it held atomic so
 two concurrent decisions cannot fork the log.
+
+**The split-payment control had never once fired.** The approval threshold
+defaulted to ₹10,000 against ordinary purchases of ₹58,000 — so every routine
+payment tripped the approval warning, and nothing was ever *below* the threshold
+to be split. The attack was being caught by the amount-anomaly control instead,
+and the measurement reported it as working.
+
+**Then recurring payments started looking like fraud.** With a realistic
+threshold and a seven-day window, two ordinary weekly payments to one vendor
+summed past it and read as evasion — false positives hit 20%. A vendor paid
+weekly has payments exactly seven days apart; someone chopping up a payment does
+it in one sitting. Three-day window, plus a cap on how far past the threshold a
+cluster may sit: evasion lands just the other side of a limit, a busy week
+clears it by miles.
+
+**Two lab attacks sat under the thresholds they existed to trip.** Their amounts
+were an order of magnitude short. Both were still caught — by the wrong control,
+which is luck rather than a control.
 
 **`CRITICAL` could not block on its own.** Weighted 60 against a block threshold
 of 75, so "bank account changed two days before a ₹27L payout" needed a second
@@ -191,7 +286,9 @@ a reviewer can go and look at: a PO number, a prior invoice, a policy version.
 - [x] Decision engine with risk and confidence separated
 - [x] Hash-chained decision log, tamper detection tested
 - [x] Adversarial scenarios and measured effectiveness
-- [x] Control cockpit — 27 tests across two suites
+- [x] Control cockpit
+- [x] Submit, break, challenge, override — 38 tests across three suites
+- [x] Benchmark — throughput, latency percentiles, effectiveness at scale
 - [ ] Connectors to real financial systems
 - [ ] ML risk models and behavioural graph
 - [ ] AI investigation agents

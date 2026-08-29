@@ -291,6 +291,16 @@ def _payment_splitting(event: FinancialEvent, twin: Twin,
                        "Nothing else to this vendor in the window combines past "
                        "the threshold.")
 
+    # Someone evading an approval lands just the other side of it. A vendor
+    # simply being paid a lot in one week clears it by miles, and reading that
+    # as evasion flags exactly the customers who buy the most.
+    if total > threshold * policy.splitting_overshoot:
+        return _result(
+            cid, title, Outcome.PASS, Severity.INFO,
+            "These payments total %s, far past the %s threshold. Evading an "
+            "approval means landing just over it, not %.1f times over."
+            % (rupees(total), rupees(threshold), total / threshold))
+
     return _result(
         cid, title, Outcome.FAIL, Severity.CRITICAL,
         "%d payments to this vendor within %d days total %s, each one below the "

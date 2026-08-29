@@ -81,6 +81,23 @@ CREATE TABLE IF NOT EXISTS decisions (
 );
 CREATE INDEX IF NOT EXISTS ix_decisions_event ON decisions(event_id);
 
+-- A human disagreeing with the platform is a financial event in its own
+-- right, so it is chained alongside the decisions rather than kept in a side
+-- table. "Who let this through, and on what grounds" has to survive an audit
+-- exactly as well as "why did the system stop it".
+CREATE TABLE IF NOT EXISTS overrides (
+    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id        TEXT    NOT NULL,
+    organization_id TEXT    NOT NULL,
+    actor           TEXT    NOT NULL,
+    action          TEXT    NOT NULL,
+    was_verdict     TEXT    NOT NULL,
+    note            TEXT    NOT NULL DEFAULT '',
+    prev_hash       TEXT    NOT NULL,
+    hash            TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_overrides_event ON overrides(event_id);
+
 CREATE TABLE IF NOT EXISTS dead_letter (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id   TEXT,
@@ -254,6 +271,36 @@ class EventStore:
                  body["verdict"], body["risk"], body["confidence"],
                  body["reason"], body["policy_version"], material, prev, digest))
             return digest
+
+    def record_override(self, event_id: str, organization_id: str, actor: str,
+                        action: str, was_verdict: str, note: str = "") -> str:
+        """A human decision about a platform decision, chained the same way."""
+        import hashlib
+
+        with self._lock:
+            latest = self._query(
+                "SELECT hash FROM overrides ORDER BY seq DESC LIMIT 1")
+            prev = latest[0]["hash"] if latest else ""
+            material = json.dumps(
+                {"event_id": event_id, "actor": actor, "action": action,
+                 "was": was_verdict, "note": note},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            digest = hashlib.sha256(
+                (prev + material).encode("utf-8")).hexdigest()
+            self._write(
+                "INSERT INTO overrides (event_id, organization_id, actor, action, "
+                "was_verdict, note, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?)",
+                (event_id, organization_id, actor, action, was_verdict, note,
+                 prev, digest))
+            return digest
+
+    def overrides(self, event_id: str = "") -> list[dict[str, Any]]:
+        sql = "SELECT * FROM overrides"
+        args: tuple = ()
+        if event_id:
+            sql += " WHERE event_id = ?"
+            args = (event_id,)
+        return [dict(r) for r in self._query(sql + " ORDER BY seq", args)]
 
     def decisions(self, organization_id: str = "",
                   verdict: str = "") -> list[dict[str, Any]]:

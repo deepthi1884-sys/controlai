@@ -100,6 +100,21 @@ class ControlFabric:
     def process_many(self, events: list[FinancialEvent]) -> list[Processed]:
         return [self.process(e) for e in events]
 
+    # -- human authority --------------------------------------------------
+    def override(self, event_id: str, actor: str, action: str,
+                 note: str = "") -> str:
+        """Record a human accepting or rejecting what the platform decided.
+
+        The original decision is never edited. Both stand, in order, so the
+        history shows what the platform concluded *and* what a person did about
+        it -- which is the pair an auditor actually needs.
+        """
+        prior = [d for d in self.store.decisions(self.organization_id)
+                 if d["event_id"] == event_id]
+        was = prior[-1]["verdict"] if prior else "unknown"
+        return self.store.record_override(
+            event_id, self.organization_id, actor, action, was, note)
+
     # -- reporting --------------------------------------------------------
     def summary(self) -> dict[str, Any]:
         decisions = self.store.decisions(self.organization_id)

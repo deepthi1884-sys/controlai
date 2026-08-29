@@ -29,11 +29,24 @@ class Policy:
     duplicate_window_days: int = 30
 
     # -- payment ----------------------------------------------------------
-    approval_threshold_minor: int = 1_000_000        # ₹10,000
+    # Rs 1,00,000. A business whose routine purchases are Rs 58,000 does not
+    # send every one of them to the CFO. Set too low, this control fires on
+    # all ordinary traffic and the splitting control below becomes dead --
+    # nobody splits a payment to duck a threshold they are already over.
+    approval_threshold_minor: int = 10_000_000       # Rs 1,00,000
     approver_role: str = "CFO"
     bank_change_window_days: int = 14
     amount_deviation_sigma: float = 3.0
-    splitting_window_days: int = 7
+    # Three days, not seven. A vendor paid weekly has payments exactly seven
+    # days apart, and a window that wide makes ordinary recurring purchasing
+    # indistinguishable from evasion. Someone chopping up a payment does it
+    # in one sitting.
+    splitting_window_days: int = 3
+    # How far past the approval threshold a cluster may sit and still read as
+    # deliberate evasion. Someone dodging an approval lands just the other side
+    # of it; a vendor having a busy week clears it by miles, and reading that as
+    # evasion flags the suppliers you buy the most from.
+    splitting_overshoot: float = 2.0
     new_vendor_ceiling_minor: int = 50_000_000       # ₹5,00,000
 
     # -- expense ----------------------------------------------------------

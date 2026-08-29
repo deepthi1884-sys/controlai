@@ -134,6 +134,52 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_bench(args: argparse.Namespace) -> int:
+    from .benchmark import render as render_bench, run
+    print(render_bench(run(weeks=args.weeks, seed=args.seed)))
+    return 0
+
+
+def cmd_attack(args: argparse.Namespace) -> int:
+    """Fire one fraud pattern into a loaded fabric and show what happened."""
+    from .lab import ATTACKS, BY_KEY, inject
+
+    if args.key == "list":
+        for a in ATTACKS:
+            print("  %-11s %-28s catches with %s" % (a.key, a.title, a.expects))
+        return 0
+    if args.key not in BY_KEY:
+        print("unknown attack %r. Try: list" % args.key)
+        return 1
+
+    fabric = _fabric(args)
+    if fabric.store.count("org_demo") == 0:
+        fabric.process_many(build(seed=args.seed).events)
+
+    injection = inject(fabric, args.key)
+    done = injection.decisive
+    print(BAR)
+    print("ATTACK  %s" % injection.attack.title)
+    print(BAR)
+    print("  %s" % injection.attack.description)
+    print()
+    if done is None:
+        print("  nothing evaluable was produced")
+        return 1
+    print("  verdict      %s" % done.decision.verdict.value.upper())
+    print("  risk         %d of 100" % done.decision.risk)
+    print("  confidence   %.0f%%" % (done.decision.confidence * 100))
+    print("  %s fired     %s" % (injection.attack.expects,
+                                 "yes" if injection.expected_control_fired else "NO"))
+    print()
+    for c in done.decision.controls:
+        if c.outcome.value in ("fail", "insufficient_data"):
+            mark = "FAIL" if c.outcome.value == "fail" else "????"
+            print("  %s %-9s %s" % (mark, c.control_id, c.explanation))
+    print(BAR)
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     from .web import serve
     policy = Policy.load(args.policy) if args.policy else DEFAULT
@@ -177,6 +223,14 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--port", type=int, default=8770)
     sv.add_argument("--no-open", action="store_true")
     sv.set_defaults(func=cmd_serve)
+
+    bm = sub.add_parser("bench", help="throughput, latency and effectiveness at scale")
+    bm.add_argument("--weeks", type=int, default=160)
+    bm.set_defaults(func=cmd_bench)
+
+    at = sub.add_parser("attack", help="fire one fraud pattern (or: list)")
+    at.add_argument("key")
+    at.set_defaults(func=cmd_attack)
 
     pol = sub.add_parser("policy", help="show or write the thresholds")
     pol.add_argument("--write", default="", help="save the defaults to a file")

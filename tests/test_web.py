@@ -105,9 +105,13 @@ def test_untrusted_text_is_escaped() -> None:
         payload={"vendor_id": hostile, "invoice_id": hostile})
     fabric.process(payment)
 
+    # A deliberate stub: a full Session would build the whole scenario, and
+    # what is under test is the rendering of one hostile decision.
     session = Session.__new__(Session)
     session.fabric = fabric
+    session.policy = fabric.policy
     session.processed = []
+    session.live = []
     page = decision_page(session, payment.event_id[:16])
     assert hostile not in page
     assert "&lt;img" in page

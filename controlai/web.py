@@ -20,11 +20,14 @@ import html
 import json
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from .challenge import challenge
 from .decide import Verdict
 from .engine import ControlFabric
 from .events import rupees
+from .lab import ATTACKS, inject, submit_payment
 from .measure import measure
 from .policy import DEFAULT, Policy
 from .scenarios import build
@@ -50,8 +53,13 @@ class Session:
         self.policy = policy or DEFAULT
         self.scenario = build(seed=seed)
         self.fabric = ControlFabric("org_demo", EventStore(), self.policy)
+        # The scored baseline. Anything injected live afterwards is kept out of
+        # it -- an attack fired from the lab has no place in a precision figure
+        # measured against the scenario's labels, and folding it in would let
+        # the demo quietly improve its own numbers.
         self.processed = self.fabric.process_many(self.scenario.events)
         self.measurement = measure(self.processed, self.scenario)
+        self.live: list[Any] = []          # injections and manual submissions
 
     def decision_for(self, prefix: str) -> dict | None:
         for d in self.fabric.store.decisions():
@@ -60,7 +68,7 @@ class Session:
         return None
 
     def event_for(self, event_id: str):
-        for p in self.processed:
+        for p in list(self.processed) + list(self.live):
             if p.event.event_id == event_id:
                 return p
         return None
@@ -158,6 +166,59 @@ def cockpit(session: Session) -> str:
         A('<tr><td>%s</td><td class="bad">MISSED</td></tr>' % _e(name))
     A("</tbody></table></div></section>")
 
+    # -- live: submit a payment ------------------------------------------
+    A('<section><h2>Submit a payment</h2>')
+    A('<p class="sub">Goes through the same path as everything above: appended '
+      'to the log, folded into the twin, every applicable control run, decided, '
+      'and chained. Nothing about it is staged.</p>')
+    A('<form class="panel" method="post" action="/submit">')
+    A('<div class="fields">')
+    vendors = sorted(session.fabric.twin.vendors.values(),
+                     key=lambda v: -len(v.paid_amounts))[:8]
+    A('<label>Vendor<select name="vendor_id">')
+    for v in vendors:
+        A('<option value="%s">%s — usually %s across %d payments</option>'
+          % (_e(v.vendor_id), _e(v.name or v.vendor_id),
+             _e(rupees(v.typical_payment()[0])), len(v.paid_amounts)))
+    A("</select></label>")
+    A('<label>Amount in rupees<input name="amount" type="number" min="1" '
+      'step="1" value="2500000" required></label>')
+    A('<label>Invoice reference<input name="invoice_id" '
+      'placeholder="INV-1234"></label>')
+    A("</div>")
+    A('<button type="submit">Evaluate payment</button>')
+    A("</form></section>")
+
+    # -- live: adversarial lab -------------------------------------------
+    A('<section><h2>Break the controller</h2>')
+    A('<p class="sub">Each button injects a real fraud pattern into the running '
+      'fabric, built against this organisation\'s actual vendors. The verdict is '
+      'whatever the engine returns. If one gets through, it says so.</p>')
+    A('<div class="attacks">')
+    for a in ATTACKS:
+        A('<form method="post" action="/inject" class="attack">')
+        A('<input type="hidden" name="key" value="%s">' % _e(a.key))
+        A('<button type="submit" class="ghost">%s</button>' % _e(a.title))
+        A('<span class="adesc">%s</span>' % _e(a.description))
+        A("</form>")
+    A("</div>")
+
+    if session.live:
+        A('<div class="livelog"><h3>Fired in this session</h3>')
+        for p in reversed(session.live[-10:]):
+            tone = VERDICT_TONE.get(p.decision.verdict.value, "warn")
+            A('<a class="liverow %s" href="/decision/%s">'
+              '<span class="tag %s">%s</span>'
+              '<span class="lid">%s</span>'
+              '<span class="lamt">%s</span>'
+              '<span class="lrisk">risk %d</span></a>'
+              % (tone, p.event.event_id[:16], tone,
+                 VERDICT_WORD.get(p.decision.verdict.value, "?"),
+                 _e(p.event.entity_id), _e(rupees(p.event.amount_minor)),
+                 p.decision.risk))
+        A("</div>")
+    A("</section>")
+
     A('<footer>controlai · stages 0–4 · standard library only · '
       'bound to 127.0.0.1</footer>')
     A("</div>")
@@ -226,6 +287,59 @@ def decision_page(session: Session, prefix: str) -> str:
           'which is why this reached a human rather than being cleared.</p>')
         A("</section>")
 
+    # -- challenge the decision -------------------------------------------
+    if p is not None and body["controls"]:
+        ch = challenge(p.event, p.decision, session.policy)
+        A('<section><h2>Challenge this decision</h2>')
+        A('<p class="sub">Each line below is the verdict the engine actually '
+          'returns when that finding is treated as resolved and the decision is '
+          'recomputed. It is not a guess about what might help.</p>')
+        A('<p class="reason">%s</p>' % _e(ch.summary()))
+        if ch.remedies:
+            A('<div class="remedies">')
+            for r in ch.remedies:
+                A('<div class="remedy %s">' % ("ok" if r.sufficient else "dim"))
+                A('<div class="r-top"><span class="cid">%s</span>'
+                  '<span class="rverdict">resolve this → <b>%s</b> (risk %d)</span></div>'
+                  % (_e(r.control_id), _e(r.verdict_if_resolved.value.upper()),
+                     r.risk_if_resolved))
+                A('<div class="raction">%s</div>' % _e(r.action))
+                A("</div>")
+            A("</div>")
+        if ch.outstanding:
+            A('<p class="caveat"><b>Still outstanding even then:</b> %s</p>'
+              % _e("; ".join(ch.outstanding)))
+        A("</section>")
+
+    # -- human authority ---------------------------------------------------
+    existing = session.fabric.store.overrides(row["event_id"])
+    A('<section><h2>Human decision</h2>')
+    if existing:
+        A('<div class="overrides">')
+        for o in existing:
+            A('<div class="ov"><span class="tag ok">%s</span>'
+              '<span>%s</span><span class="dim">was %s</span></div>'
+              % (_e(o["action"]), _e(o["actor"]), _e(o["was_verdict"])))
+            if o["note"]:
+                A('<div class="ovnote">%s</div>' % _e(o["note"]))
+        A("</div>")
+    A('<form class="panel" method="post" action="/override">')
+    A('<input type="hidden" name="event_id" value="%s">' % _e(row["event_id"]))
+    A('<div class="fields">')
+    A('<label>Reviewer<input name="actor" value="controller" required></label>')
+    A('<label>Decision<select name="action">'
+      '<option value="approved">Approve anyway</option>'
+      '<option value="rejected">Reject</option>'
+      '<option value="escalated">Escalate further</option></select></label>')
+    A('<label>Grounds<input name="note" required '
+      'placeholder="What you verified, and how"></label>')
+    A("</div>")
+    A('<button type="submit">Record decision</button>')
+    A('<p class="sub">The original verdict is never edited. Both stand, in '
+      'order, so the record shows what the platform concluded and what a person '
+      'did about it.</p>')
+    A("</form></section>")
+
     A('<footer>policy %s &nbsp;·&nbsp; prev %s &nbsp;·&nbsp; this %s</footer>'
       % (_e(body["policy_version"]), _e(row["prev_hash"][:16] or "—"),
          _e(row["hash"][:16])))
@@ -280,6 +394,58 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(_oops("That page does not exist here.",
                              "The cockpit is at /."), 404)
+
+    def _form(self) -> dict[str, str]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 64 * 1024:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", "replace")
+        return {k: v[0] for k, v in parse_qs(raw).items()}
+
+    def _redirect(self, to: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", to)
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        url = urlparse(self.path)
+        session = Handler.session
+        assert session is not None
+        form = self._form()
+
+        try:
+            if url.path == "/inject":
+                injection = inject(session.fabric, form.get("key", ""))
+                session.live.extend(injection.processed)
+                target = injection.decisive
+                self._redirect("/decision/%s" % target.event.event_id[:16]
+                               if target else "/")
+
+            elif url.path == "/submit":
+                rupees_in = float(form.get("amount", "0") or 0)
+                if rupees_in <= 0:
+                    raise ValueError("Enter an amount greater than zero.")
+                done = submit_payment(
+                    session.fabric, form.get("vendor_id", ""),
+                    int(round(rupees_in * 100)),
+                    form.get("invoice_id", "").strip())
+                session.live.append(done)
+                self._redirect("/decision/%s" % done.event.event_id[:16])
+
+            elif url.path == "/override":
+                if not form.get("note", "").strip():
+                    raise ValueError("Record the grounds for the decision.")
+                session.fabric.override(
+                    form.get("event_id", ""), form.get("actor", "reviewer"),
+                    form.get("action", "approved"), form.get("note", ""))
+                self._redirect("/decision/%s" % form.get("event_id", "")[:16])
+
+            else:
+                self._send(_oops("Nothing here accepts a form.",
+                                 "The cockpit is at /."), 404)
+        except Exception as exc:                             # noqa: BLE001
+            self._send(_oops(str(exc) or type(exc).__name__,
+                             "Nothing was recorded. Go back and try again."), 400)
 
 
 def serve(port: int = 8770, seed: int = 7, policy: Policy | None = None,
@@ -408,7 +574,44 @@ td.ok{color:var(--ok);font-family:var(--m);font-size:0.84rem}
 td.bad{color:var(--bad);font-family:var(--m);font-size:0.84rem}
 footer{border-top:1px solid var(--rule);padding-top:20px;color:var(--faint);
  font-size:0.78rem;font-family:var(--m);overflow-wrap:anywhere}
-a:focus-visible,.item:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.panel{background:var(--surface);border:1px solid var(--rule);border-radius:6px;
+ padding:18px;display:flex;flex-direction:column;gap:14px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+label{display:flex;flex-direction:column;gap:6px;font-size:0.82rem;color:var(--muted)}
+input,select{font-family:var(--m);font-size:0.86rem;background:var(--raised);
+ color:var(--ink);border:1px solid var(--rule);border-radius:5px;padding:9px 11px}
+button{font-family:var(--f);font-size:0.9rem;font-weight:600;border-radius:6px;
+ padding:10px 18px;cursor:pointer;border:1px solid var(--gold);
+ background:var(--gold);color:var(--bg);align-self:flex-start}
+button.ghost{background:var(--raised);color:var(--ink);border-color:var(--rule);
+ font-weight:500;width:100%;text-align:left}
+button.ghost:hover{border-color:var(--gold)}
+.attacks{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
+.attack{display:flex;flex-direction:column;gap:6px;margin:0}
+.adesc{font-size:0.8rem;color:var(--faint)}
+.livelog{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.livelog h3{margin:6px 0 2px;font-size:0.78rem;font-family:var(--m);
+ letter-spacing:0.12em;text-transform:uppercase;color:var(--faint);font-weight:500}
+.liverow{display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;
+ align-items:center;padding:9px 14px;background:var(--surface);
+ border:1px solid var(--rule);border-radius:6px;text-decoration:none;
+ font-family:var(--m);font-size:0.8rem}
+.liverow:hover{border-color:var(--gold)}
+.lamt,.lrisk{color:var(--muted)}
+.remedies{display:flex;flex-direction:column;gap:8px}
+.remedy{background:var(--surface);border:1px solid var(--rule);border-radius:6px;
+ padding:13px 16px;display:flex;flex-direction:column;gap:5px}
+.remedy.ok{border-left:3px solid var(--ok)}
+.remedy.dim{border-left:3px solid var(--faint)}
+.r-top{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
+ font-family:var(--m);font-size:0.8rem;color:var(--muted)}
+.rverdict b{color:var(--ink)}
+.raction{font-size:0.92rem}
+.overrides{display:flex;flex-direction:column;gap:8px}
+.ov{display:flex;gap:12px;align-items:center;font-size:0.9rem}
+.ovnote{font-size:0.88rem;color:var(--muted);padding-left:4px}
+a:focus-visible,.item:focus-visible,button:focus-visible,input:focus-visible,
+select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 @media(max-width:620px){.wrap{padding:32px 16px 60px;gap:30px}h1{font-size:1.45rem}
  .ev{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
