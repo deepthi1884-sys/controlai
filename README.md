@@ -5,6 +5,11 @@ financial systems arrive continuously; each one is evaluated against policy and
 learned behaviour, decided with evidence, and recorded in a chain nobody can
 quietly edit.
 
+**New here?** [docs/demo.md](docs/demo.md) evaluates the whole thing in ten
+minutes with no installs. [ARCHITECTURE.md](ARCHITECTURE.md) explains why it is
+shaped this way, and [docs/decisions.md](docs/decisions.md) records every design
+call with the alternative that was rejected.
+
 ---
 
 ## What this is, and what it is not
@@ -88,7 +93,7 @@ python -m controlai.cli explain <event_id>
 ```
 
 ```bash
-for t in core web interactive; do python tests/test_$t.py; done
+for t in core web interactive docs; do python tests/test_$t.py; done
 ```
 
 ---
@@ -287,7 +292,9 @@ a reviewer can go and look at: a PO number, a prior invoice, a policy version.
 - [x] Hash-chained decision log, tamper detection tested
 - [x] Adversarial scenarios and measured effectiveness
 - [x] Control cockpit
-- [x] Submit, break, challenge, override — 38 tests across three suites
+- [x] Submit, break, challenge, override
+- [x] Handover documentation, part of it generated from the code —
+      44 tests across four suites
 - [x] Benchmark — throughput, latency percentiles, effectiveness at scale
 - [ ] Connectors to real financial systems
 - [ ] ML risk models and behavioural graph

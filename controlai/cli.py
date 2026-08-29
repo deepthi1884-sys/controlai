@@ -188,6 +188,25 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_docs(args: argparse.Namespace) -> int:
+    """Regenerate the pages that are rendered from code."""
+    from .docs import check, write_all
+
+    root = Path(__file__).resolve().parents[1]
+    if args.check:
+        stale = check(root)
+        if stale:
+            print("STALE  " + ", ".join(stale))
+            print("       run: python -m controlai.cli docs")
+            return 1
+        print("OK     generated docs match the code")
+        return 0
+
+    for path in write_all(root):
+        print("wrote %s" % path.relative_to(root))
+    return 0
+
+
 def cmd_policy(args: argparse.Namespace) -> int:
     policy = Policy.load(args.policy) if args.policy else DEFAULT
     if args.write:
@@ -231,6 +250,11 @@ def main(argv: list[str] | None = None) -> int:
     at = sub.add_parser("attack", help="fire one fraud pattern (or: list)")
     at.add_argument("key")
     at.set_defaults(func=cmd_attack)
+
+    dc = sub.add_parser("docs", help="regenerate docs rendered from the code")
+    dc.add_argument("--check", action="store_true",
+                    help="fail if the committed pages have gone stale")
+    dc.set_defaults(func=cmd_docs)
 
     pol = sub.add_parser("policy", help="show or write the thresholds")
     pol.add_argument("--write", default="", help="save the defaults to a file")
