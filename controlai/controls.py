@@ -1,5 +1,11 @@
 """Deterministic financial controls.
 
+**Explanations are one clause.** A control states what it found and stops. What
+it means, and what a reviewer should do about it, live in `challenge.py` where
+they can be acted on; how serious it is is the severity; the numbers behind it
+are the evidence. A queue row is scanned, not read, and a control that writes a
+paragraph makes the row that matters harder to find.
+
 Every control here is a pure function of an event, the twin as it stood when
 that event arrived, and the active policy. No model is involved and none may
 be: these produce the financial facts everything downstream reasons about, and
@@ -134,8 +140,8 @@ def _invoice_vs_po(event: FinancialEvent, twin: Twin, policy: Any) -> ControlRes
     if po is None:
         # Referenced but absent. Not the same as no reference, and not a pass.
         return _result(cid, title, Outcome.INSUFFICIENT_DATA, Severity.MEDIUM,
-                       "The invoice names purchase order %s, which this platform "
-                       "has never seen." % invoice.po_id,
+                       "Purchase order %s is not in this platform."
+                       % invoice.po_id,
                        [Evidence("invoice", invoice.invoice_id,
                                  "references PO %s" % invoice.po_id)])
 
@@ -152,13 +158,13 @@ def _invoice_vs_po(event: FinancialEvent, twin: Twin, policy: Any) -> ControlRes
     if po.amount_minor:
         variance = 100.0 * (invoice.amount_minor - po.amount_minor) / po.amount_minor
         if variance > tolerance:
-            problems.append("value is %.1f%% above the PO (tolerance %.1f%%)"
+            problems.append("%.0f%% above on value, tolerance %.0f%%"
                             % (variance, tolerance))
 
     if po.quantity:
         qty_variance = 100.0 * (invoice.quantity - po.quantity) / po.quantity
         if qty_variance > policy.quantity_tolerance_pct:
-            problems.append("quantity is %.1f%% above the PO (tolerance %.1f%%)"
+            problems.append("%.0f%% above on quantity, tolerance %.0f%%"
                             % (qty_variance, policy.quantity_tolerance_pct))
 
     if invoice.goods_received:
@@ -167,7 +173,7 @@ def _invoice_vs_po(event: FinancialEvent, twin: Twin, policy: Any) -> ControlRes
 
     if problems:
         return _result(cid, title, Outcome.FAIL, Severity.HIGH,
-                       "Invoice does not agree with its purchase order: "
+                       "Does not match the purchase order — "
                        + "; ".join(problems) + ".", evidence)
 
     return _result(cid, title, Outcome.PASS, Severity.INFO,
@@ -189,9 +195,9 @@ def _duplicate_invoice(event: FinancialEvent, twin: Twin, policy: Any) -> Contro
 
     return _result(
         cid, title, Outcome.FAIL, Severity.HIGH,
-        "Same vendor, same amount, within %d days of %d other invoice(s). "
-        "Invoice numbers differ, which is what a re-submission changes."
-        % (policy.duplicate_window_days, len(twins)),
+        "Same vendor and amount as %d other invoice%s within %s."
+        % (len(twins), "" if len(twins) == 1 else "s",
+           _days(policy.duplicate_window_days)),
         [Evidence("invoice", other.invoice_id,
                   "%s dated %s" % (rupees(other.amount_minor), other.created_at))
          for other in twins])
@@ -208,8 +214,7 @@ def _bank_change_before_payment(event: FinancialEvent, twin: Twin,
     vendor = twin.vendors.get(payment.vendor_id)
     if vendor is None:
         return _result(cid, title, Outcome.INSUFFICIENT_DATA, Severity.MEDIUM,
-                       "Payment names vendor %s, which this platform has never "
-                       "seen." % payment.vendor_id)
+                       "Vendor %s is not in this platform." % payment.vendor_id)
 
     if not vendor.bank_changed_at:
         return _result(cid, title, Outcome.PASS, Severity.INFO,
@@ -223,9 +228,7 @@ def _bank_change_before_payment(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.CRITICAL,
-        "Bank account changed %s before this payment. That is the shape of an "
-        "invoice-redirection attempt, and is worth a phone call to a number "
-        "held before the change." % _days(gap),
+        "Bank account changed %s before this payment." % _days(gap),
         [Evidence("vendor", vendor.vendor_id,
                   "account changed on %s" % vendor.bank_changed_at),
          Evidence("bank_account", vendor.bank_account_id or "unknown",
@@ -246,10 +249,10 @@ def _payment_amount_anomaly(event: FinancialEvent, twin: Twin,
         settled = len(vendor.paid_amounts) if vendor else 0
         return _result(
             cid, title, Outcome.INSUFFICIENT_DATA, Severity.MEDIUM,
-            "%s to this vendor — too little history to say what is normal."
-            % ("No settled payments" if not settled
-               else "Only %d settled payment%s" % (settled,
-                    "" if settled == 1 else "s")),
+            "%s — too little history to say what is normal."
+            % ("No settled payments to this vendor" if not settled
+               else "Only %d settled payment%s to this vendor"
+                    % (settled, "" if settled == 1 else "s")),
             [Evidence("vendor", payment.vendor_id,
                       "%d settled payments on record" % settled)])
 
@@ -261,12 +264,12 @@ def _payment_amount_anomaly(event: FinancialEvent, twin: Twin,
 
     if deviation < policy.amount_deviation_sigma:
         return _result(cid, title, Outcome.PASS, Severity.INFO,
-                       "%s is in line with this vendor's usual %s."
-                       % (rupees(payment.amount_minor), rupees(median)), evidence)
+                       "In line with this vendor's usual %s." % rupees(median),
+                       evidence)
 
     return _result(
         cid, title, Outcome.FAIL, Severity.HIGH,
-        "%.1f times the normal spread for this vendor, which usually sees %s."
+        "%.0f× this vendor's normal variation (usually %s)."
         % (deviation, rupees(median)), evidence)
 
 
@@ -305,15 +308,12 @@ def _payment_splitting(event: FinancialEvent, twin: Twin,
     if total > threshold * policy.splitting_overshoot:
         return _result(
             cid, title, Outcome.PASS, Severity.INFO,
-            "These payments total %s, far past the %s threshold. Evading an "
-            "approval means landing just over it, not %.1f times over."
-            % (rupees(total), rupees(threshold), total / threshold))
+            "Clears the %s threshold by %.0f times — a busy week, not evasion."
+            % (rupees(threshold), total / threshold))
 
     return _result(
         cid, title, Outcome.FAIL, Severity.CRITICAL,
-        "%d payments to this vendor within %s total %s, each below the %s "
-        "approval threshold. Individually they need no approval; together they "
-        "do."
+        "%d payments within %s total %s, each below the %s approval threshold."
         % (len(siblings) + 1, _days(policy.splitting_window_days),
            rupees(total), rupees(threshold)),
         [Evidence("payment", p.payment_id,
@@ -334,9 +334,8 @@ def _approval_required(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.WARN, Severity.MEDIUM,
-        "%s is at or above the %s threshold and needs %s approval."
-        % (rupees(payment.amount_minor),
-           rupees(policy.approval_threshold_minor), policy.approver_role),
+        "Needs %s approval, at or above %s."
+        % (policy.approver_role, rupees(policy.approval_threshold_minor)),
         [Evidence("policy", policy.version,
                   "payments at or above %s require %s"
                   % (rupees(policy.approval_threshold_minor),
@@ -362,8 +361,7 @@ def _payment_three_way(event: FinancialEvent, twin: Twin,
     invoice = twin.invoices.get(payment.invoice_id)
     if invoice is None:
         return _result(cid, title, Outcome.INSUFFICIENT_DATA, Severity.HIGH,
-                       "Payment names invoice %s, which this platform has never "
-                       "seen." % payment.invoice_id,
+                       "Invoice %s is not in this platform." % payment.invoice_id,
                        [Evidence("payment", payment.payment_id,
                                  "references invoice %s" % payment.invoice_id)])
 
@@ -375,8 +373,7 @@ def _payment_three_way(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.HIGH,
-        "Nobody has recorded receiving the goods on invoice %s."
-        % invoice.invoice_id,
+        "No goods receipt recorded against invoice %s." % invoice.invoice_id,
         [Evidence("invoice", invoice.invoice_id,
                   "%s, no goods receipt on record" % rupees(invoice.amount_minor))])
 
@@ -401,9 +398,10 @@ def _shared_bank_account(event: FinancialEvent, twin: Twin,
                 for account, others in shared.items()]
     return _result(
         cid, title, Outcome.FAIL, Severity.CRITICAL,
-        "This vendor shares a bank account with %d other part(ies). Distinct "
-        "suppliers do not normally share an account."
-        % sum(len(v) for v in shared.values()), evidence)
+        "Shares a bank account with %d other %s."
+        % (sum(len(v) for v in shared.values()),
+           "party" if sum(len(v) for v in shared.values()) == 1 else "parties"),
+        evidence)
 
 
 def _new_vendor_large_payment(event: FinancialEvent, twin: Twin,
@@ -437,10 +435,9 @@ def _new_vendor_large_payment(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.HIGH,
-        "This vendor has %s on record. A large first payment is worth "
-        "verifying against something other than the invoice itself."
-        % ("no settled payments" if not vendor.paid_amounts
-           else "only %d settled payment%s" % (len(vendor.paid_amounts),
+        "%s to this vendor, and nothing but the invoice corroborates it."
+        % ("No settled payments" if not vendor.paid_amounts
+           else "Only %d settled payment%s" % (len(vendor.paid_amounts),
                 "" if len(vendor.paid_amounts) == 1 else "s")),
         [Evidence("vendor", vendor.vendor_id,
                   "created %s, %d settled payments"
@@ -464,10 +461,9 @@ def _expense_policy(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.MEDIUM,
-        "%s exceeds the %s limit for %s by %s."
-        % (rupees(event.amount_minor), rupees(limit),
-           event.payload.get("category", "this category"),
-           rupees(event.amount_minor - limit)),
+        "%s over the %s %s limit."
+        % (rupees(event.amount_minor - limit),
+           event.payload.get("category", ""), rupees(limit)),
         [Evidence("policy", policy.version,
                   "%s limit is %s" % (event.payload.get("category", ""),
                                       rupees(limit)))])

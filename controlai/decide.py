@@ -36,7 +36,7 @@ from enum import Enum
 from typing import Any
 
 from .controls import ControlResult, Outcome, Severity
-from .events import FinancialEvent, rupees
+from .events import FinancialEvent
 from .policy import Policy
 
 
@@ -161,34 +161,24 @@ def decide(event: FinancialEvent, controls: list[ControlResult],
     #    high or low, we did not understand enough to be trusted with it.
     if confidence < policy.min_confidence_to_act:
         return done(Verdict.REVIEW,
-                    "Confidence is %.0f%%: %s. Sending to a human rather than "
-                    "treating what we could not check as satisfactory."
-                    % (confidence * 100,
-                       unknowns[0] if unknowns else "not enough of this event "
-                       "could be evaluated"))
+                    "Too little could be checked to decide safely.")
 
     # 2. Confident, serious, and large enough that a controller should see it.
     if risk >= policy.block_risk and material:
-        return done(Verdict.ESCALATE,
-                    "Risk %d of 100, above the %s escalation line. %s"
-                    % (risk, rupees(policy.escalate_above_minor),
-                       _headline(controls)))
+        return done(Verdict.ESCALATE, _headline(controls))
 
     # 3. Confident and serious.
     if risk >= policy.block_risk:
-        return done(Verdict.BLOCK,
-                    "Risk %d of 100 at %.0f%% confidence. %s"
-                    % (risk, confidence * 100, _headline(controls)))
+        return done(Verdict.BLOCK, _headline(controls))
 
     # 4. Something is off, but not enough to stop it outright.
     if risk >= policy.review_risk:
-        return done(Verdict.REVIEW,
-                    "Risk %d of 100. %s" % (risk, _headline(controls)))
+        return done(Verdict.REVIEW, _headline(controls))
 
     # 5. Everything that applied was checked, and passed.
     return done(Verdict.ALLOW,
-                "%d control(s) evaluated, none failed, confidence %.0f%%."
-                % (len(controls), confidence * 100))
+                "%d control%s passed." % (len(controls),
+                                          "" if len(controls) == 1 else "s"))
 
 
 def _headline(controls: list[ControlResult]) -> str:
@@ -198,5 +188,4 @@ def _headline(controls: list[ControlResult]) -> str:
         return "No control failed."
     worst = max(failures, key=lambda c: RISK_WEIGHT[c.severity])
     extra = len(failures) - 1
-    tail = " (%d other control%s also failed.)" % (extra, "" if extra == 1 else "s")
-    return worst.explanation + (tail if extra else "")
+    return worst.explanation + (" +%d more" % extra if extra else "")
