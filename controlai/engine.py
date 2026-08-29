@@ -123,15 +123,15 @@ class ControlFabric:
             counts[d["verdict"]] = counts.get(d["verdict"], 0) + 1
 
         unknown = sum(1 for d in decisions if d["body"].get("unknowns"))
-        ok, message = self.store.verify_decisions()
+        tip = self.store.chain_tip()
         return {
             "events": self.store.count(self.organization_id),
             "decisions": len(decisions),
             "verdicts": counts,
             "with_unknowns": unknown,
             "dead_letters": len(self.store.dead_letters()),
-            "chain_ok": ok,
-            "chain": message,
+            "chain_tip": tip[:16],
+            "chain": "%d decisions, tip %s" % (len(decisions), tip[:16] or "-"),
             "policy_version": self.policy.version,
         }
 

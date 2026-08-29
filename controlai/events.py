@@ -164,4 +164,31 @@ class FinancialEvent:
 
 
 def rupees(minor: int) -> str:
-    return "₹" + "{:,.2f}".format(minor / 100)
+    """Format paise the way an Indian finance team writes it.
+
+    Grouping is lakh/crore -- the last three digits, then twos -- so ₹27,00,000
+    rather than ₹2,700,000. Every reader of this product reads the second one
+    twice, and a payments platform that formats money like a spreadsheet from
+    somewhere else looks like it was built for somewhere else.
+
+    Whole amounts drop the paise. Most payouts are round, and two zeroes on
+    every row is noise that makes the ones that matter harder to see.
+    """
+    negative = minor < 0
+    whole, paise = divmod(abs(int(minor)), 100)
+
+    digits = str(whole)
+    if len(digits) > 3:
+        head, tail = digits[:-3], digits[-3:]
+        groups = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        grouped = ",".join(groups + [tail])
+    else:
+        grouped = digits
+
+    text = "₹" + grouped + ("" if paise == 0 else ".%02d" % paise)
+    return "-" + text if negative else text

@@ -138,7 +138,7 @@ def test_api_reports_both_summary_and_effectiveness() -> None:
         status, raw = _get(base + "/api/state")
     assert status == 200
     data = json.loads(raw)
-    assert data["summary"]["chain_ok"] is True
+    assert data["chain_ok"] is True
     assert "precision" in data["effectiveness"]
 
 

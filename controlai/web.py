@@ -90,10 +90,13 @@ def cockpit(session: Session) -> str:
     A('<header class="head">')
     A('<p class="eyebrow">Control cockpit · %s</p>' % _e(summary["policy_version"]))
     A("<h1>%d financial events evaluated</h1>" % summary["events"])
-    A('<p class="meta">%d decisions &nbsp;·&nbsp; chain %s &nbsp;·&nbsp; '
-      '%d dead letters</p>'
-      % (summary["decisions"],
-         "verified" if summary["chain_ok"] else "BROKEN",
+    # The tip is free; verifying re-hashes every record. Claiming "verified"
+    # on a page that renders constantly would either be a lie or make the page
+    # slow, so the page states the tip and offers the audit as an action.
+    A('<p class="meta">%d decisions &nbsp;·&nbsp; chain tip <b>%s</b> '
+      '&nbsp;·&nbsp; <a class="verify" href="/verify">verify the chain</a> '
+      '&nbsp;·&nbsp; %d dead letters</p>'
+      % (summary["decisions"], _e(summary["chain_tip"] or "—"),
          summary["dead_letters"]))
     A("</header>")
 
@@ -347,6 +350,22 @@ def decision_page(session: Session, prefix: str) -> str:
     return "\n".join(P)
 
 
+def _verify_page(ok: bool, message: str) -> str:
+    """The result of actually re-walking the chain."""
+    tone = "ok" if ok else "bad"
+    return ("%s<div class='wrap'>"
+            "<p class='back'><a href='/'>← back to the cockpit</a></p>"
+            "<header class='head'><p class='eyebrow'>Chain audit</p>"
+            "<h1><span class='tag %s'>%s</span></h1>"
+            "<p class='meta'>%s</p></header>"
+            "<p class='sub'>Every decision is re-hashed with the one before it. "
+            "A record altered or removed after the fact breaks every hash from "
+            "that point on, and this names the first one. It cannot detect a "
+            "rewrite by somebody who can recompute the whole chain — see "
+            "docs/security.md.</p></div>"
+            % (_STYLE, tone, "INTACT" if ok else "BROKEN", _e(message)))
+
+
 def _oops(headline: str, hint: str) -> str:
     return ("%s<div class='wrap'><header class='head'>"
             "<p class='eyebrow'>Not found</p><h1>%s</h1>"
@@ -380,9 +399,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(cockpit(session))
         elif url.path.startswith("/decision/"):
             self._send(decision_page(session, url.path.split("/")[-1]))
+        elif url.path == "/verify":
+            ok, message = session.fabric.store.verify_decisions()
+            self._send(_verify_page(ok, message))
         elif url.path == "/api/state":
+            ok, message = session.fabric.store.verify_decisions()
             self._send(json.dumps({
                 "summary": session.fabric.summary(),
+                "chain_ok": ok,
+                "chain_detail": message,
                 "effectiveness": session.measurement.to_json(),
             }, indent=2), ctype="application/json")
         elif url.path == "/reload":
@@ -500,7 +525,8 @@ a{color:inherit}
  text-transform:uppercase;color:var(--gold)}
 .meta{font-family:var(--m);font-size:0.78rem;color:var(--faint)}
 .back{font-family:var(--m);font-size:0.82rem}
-.back a{color:var(--gold);text-decoration:none}
+.back a,.verify{color:var(--gold);text-decoration:none}
+.verify:hover{text-decoration:underline}
 section{display:flex;flex-direction:column;gap:14px}
 .count{font-family:var(--m);font-size:0.8rem;background:var(--raised);
  border:1px solid var(--rule);border-radius:999px;padding:2px 10px;color:var(--muted)}
@@ -511,8 +537,8 @@ section{display:flex;flex-direction:column;gap:14px}
 .item.bad{border-left-color:var(--bad)}
 .item:hover{border-color:var(--gold)}
 .item-top{display:flex;justify-content:space-between;align-items:center;gap:14px}
-.amt{font-family:var(--m);font-size:1.05rem;font-weight:600;
- font-variant-numeric:tabular-nums}
+.amt{font-family:var(--f);font-size:1.15rem;font-weight:600;
+ letter-spacing:-0.01em;font-variant-numeric:tabular-nums}
 .tag{font-family:var(--m);font-size:0.68rem;letter-spacing:0.08em;
  text-transform:uppercase;border-radius:999px;padding:3px 10px;font-weight:600}
 .tag.ok{background:var(--ok);color:var(--bg)}

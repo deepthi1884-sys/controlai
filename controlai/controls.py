@@ -98,6 +98,12 @@ class Control:
     run: Runner
 
 
+def _days(n: int) -> str:
+    """"1 day", not "1 day(s)". The parenthesis is a note to the reader that
+    nobody finished writing the sentence."""
+    return "1 day" if n == 1 else "%d days" % n
+
+
 def _result(control: str, title: str, outcome: Outcome, severity: Severity,
             explanation: str, evidence: list[Evidence] | None = None) -> ControlResult:
     return ControlResult(control, title, outcome, severity, explanation,
@@ -212,14 +218,14 @@ def _bank_change_before_payment(event: FinancialEvent, twin: Twin,
     gap = _days_between(vendor.bank_changed_at, payment.requested_at)
     if gap > policy.bank_change_window_days:
         return _result(cid, title, Outcome.PASS, Severity.INFO,
-                       "Bank account last changed %d days before this payment."
-                       % gap)
+                       "Bank account last changed %s before this payment."
+                       % _days(gap))
 
     return _result(
         cid, title, Outcome.FAIL, Severity.CRITICAL,
-        "Bank account changed %d day(s) before a payment of %s. This is the "
-        "shape of an invoice-redirection attempt and is worth a phone call to "
-        "a known number." % (gap, rupees(payment.amount_minor)),
+        "Bank account changed %s before this payment. That is the shape of an "
+        "invoice-redirection attempt, and is worth a phone call to a number "
+        "held before the change." % _days(gap),
         [Evidence("vendor", vendor.vendor_id,
                   "account changed on %s" % vendor.bank_changed_at),
          Evidence("bank_account", vendor.bank_account_id or "unknown",
@@ -240,8 +246,10 @@ def _payment_amount_anomaly(event: FinancialEvent, twin: Twin,
         settled = len(vendor.paid_amounts) if vendor else 0
         return _result(
             cid, title, Outcome.INSUFFICIENT_DATA, Severity.MEDIUM,
-            "Only %d settled payment(s) to this vendor — too little history to "
-            "say what is normal." % settled,
+            "%s to this vendor — too little history to say what is normal."
+            % ("No settled payments" if not settled
+               else "Only %d settled payment%s" % (settled,
+                    "" if settled == 1 else "s")),
             [Evidence("vendor", payment.vendor_id,
                       "%d settled payments on record" % settled)])
 
@@ -258,8 +266,8 @@ def _payment_amount_anomaly(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.HIGH,
-        "%s against a usual %s — %.1f times the normal spread for this vendor."
-        % (rupees(payment.amount_minor), rupees(median), deviation), evidence)
+        "%.1f times the normal spread for this vendor, which usually sees %s."
+        % (deviation, rupees(median)), evidence)
 
 
 def _payment_splitting(event: FinancialEvent, twin: Twin,
@@ -303,11 +311,11 @@ def _payment_splitting(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.CRITICAL,
-        "%d payments to this vendor within %d days total %s, each one below the "
-        "%s approval threshold. Individually they need no approval; together "
-        "they do."
-        % (len(siblings) + 1, policy.splitting_window_days, rupees(total),
-           rupees(threshold)),
+        "%d payments to this vendor within %s total %s, each below the %s "
+        "approval threshold. Individually they need no approval; together they "
+        "do."
+        % (len(siblings) + 1, _days(policy.splitting_window_days),
+           rupees(total), rupees(threshold)),
         [Evidence("payment", p.payment_id,
                   "%s requested %s" % (rupees(p.amount_minor), p.requested_at))
          for p in siblings])
@@ -367,8 +375,8 @@ def _payment_three_way(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.HIGH,
-        "About to pay %s for invoice %s, and nobody has recorded receiving the "
-        "goods." % (rupees(payment.amount_minor), invoice.invoice_id),
+        "Nobody has recorded receiving the goods on invoice %s."
+        % invoice.invoice_id,
         [Evidence("invoice", invoice.invoice_id,
                   "%s, no goods receipt on record" % rupees(invoice.amount_minor))])
 
@@ -429,9 +437,11 @@ def _new_vendor_large_payment(event: FinancialEvent, twin: Twin,
 
     return _result(
         cid, title, Outcome.FAIL, Severity.HIGH,
-        "%s to a vendor with %d settled payment(s) on record. A large first "
-        "payment is worth verifying against something other than the invoice "
-        "itself." % (rupees(payment.amount_minor), len(vendor.paid_amounts)),
+        "This vendor has %s on record. A large first payment is worth "
+        "verifying against something other than the invoice itself."
+        % ("no settled payments" if not vendor.paid_amounts
+           else "only %d settled payment%s" % (len(vendor.paid_amounts),
+                "" if len(vendor.paid_amounts) == 1 else "s")),
         [Evidence("vendor", vendor.vendor_id,
                   "created %s, %d settled payments"
                   % (vendor.created_at or "unknown", len(vendor.paid_amounts)))])

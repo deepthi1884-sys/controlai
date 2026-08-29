@@ -131,6 +131,12 @@ class EventStore:
         # threaded server without changing anything above it.
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._lock = threading.RLock()
+        # The tip of the decision chain, kept as decisions are appended.
+        # Re-hashing the whole log to answer "is the chain intact" turned every
+        # page render into a full audit, which is both slow and the wrong shape:
+        # verification is a deliberate act, not something a dashboard does 274
+        # times a second on your behalf.
+        self._tip: str | None = None
         self._db.row_factory = sqlite3.Row
         # A financial log that loses its last write to a crash is not a log.
         self._db.execute("PRAGMA journal_mode=WAL")
@@ -270,6 +276,7 @@ class EventStore:
                 (event.event_id, event.organization_id, decided_at_seq,
                  body["verdict"], body["risk"], body["confidence"],
                  body["reason"], body["policy_version"], material, prev, digest))
+            self._tip = digest
             return digest
 
     def record_override(self, event_id: str, organization_id: str, actor: str,
@@ -301,6 +308,14 @@ class EventStore:
             sql += " WHERE event_id = ?"
             args = (event_id,)
         return [dict(r) for r in self._query(sql + " ORDER BY seq", args)]
+
+    def chain_tip(self) -> str:
+        """The current head of the decision chain, without re-verifying it."""
+        if self._tip is None:
+            rows = self._query(
+                "SELECT hash FROM decisions ORDER BY seq DESC LIMIT 1")
+            self._tip = rows[0]["hash"] if rows else ""
+        return self._tip
 
     def decisions(self, organization_id: str = "",
                   verdict: str = "") -> list[dict[str, Any]]:

@@ -170,9 +170,8 @@ def decide(event: FinancialEvent, controls: list[ControlResult],
     # 2. Confident, serious, and large enough that a controller should see it.
     if risk >= policy.block_risk and material:
         return done(Verdict.ESCALATE,
-                    "Risk %d of 100 on %s, above the %s escalation line. %s"
-                    % (risk, rupees(event.amount_minor),
-                       rupees(policy.escalate_above_minor),
+                    "Risk %d of 100, above the %s escalation line. %s"
+                    % (risk, rupees(policy.escalate_above_minor),
                        _headline(controls)))
 
     # 3. Confident and serious.

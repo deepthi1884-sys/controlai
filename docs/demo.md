@@ -61,8 +61,8 @@ path as everything else.
   confidence   70%
   PAY-001 fired     yes
 
-  FAIL PAY-001   Bank account changed 0 day(s) before a payment of ₹474,321.04.
-  FAIL PAY-002   ₹474,321.04 against a usual ₹59,290.13 — 87.5 times the normal spread.
+  FAIL PAY-001   Bank account changed 0 day(s) before a payment of ₹4,74,321.04.
+  FAIL PAY-002   ₹4,74,321.04 against a usual ₹59,290.13 — 87.5 times the normal spread.
   ???? PAY-005   Payment names invoice lab_inv_redirect, which this platform has never seen.
 ```
 
